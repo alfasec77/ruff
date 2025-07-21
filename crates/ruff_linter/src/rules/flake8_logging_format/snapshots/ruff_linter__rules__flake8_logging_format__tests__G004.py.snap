@@ -9,6 +9,7 @@ G004 Logging statement uses f-string
   |              ^^^^^^^^^^^^^^^
 5 | logging.log(logging.INFO, f"Hello {name}")
   |
+  = help: Convert to lazy % formatting
 
 G004 Logging statement uses f-string
  --> G004.py:5:27
@@ -20,6 +21,7 @@ G004 Logging statement uses f-string
 6 |
 7 | _LOGGER = logging.getLogger()
   |
+  = help: Convert to lazy % formatting
 
 G004 Logging statement uses f-string
   --> G004.py:8:14
@@ -30,6 +32,7 @@ G004 Logging statement uses f-string
  9 |
 10 | logging.getLogger().info(f"{name}")
    |
+   = help: Convert to lazy % formatting
 
 G004 Logging statement uses f-string
   --> G004.py:10:26
@@ -41,6 +44,7 @@ G004 Logging statement uses f-string
 11 |
 12 | from logging import info
    |
+   = help: Convert to lazy % formatting
 
 G004 Logging statement uses f-string
   --> G004.py:14:6
@@ -51,6 +55,7 @@ G004 Logging statement uses f-string
    |      ^^^^^^^^^
 15 | info(f"{__name__}")
    |
+   = help: Convert to lazy % formatting
 
 G004 Logging statement uses f-string
   --> G004.py:15:6
@@ -61,3 +66,30 @@ G004 Logging statement uses f-string
 16 |
 17 | # Don't trigger for t-strings
    |
+   = help: Convert to lazy % formatting
+
+ℹ Safe fix
+12 12 | from logging import info
+13 13 |
+14 14 | info(f"{name}")
+15    |-info(f"{__name__}")
+   15 |+info("%s", __name__)
+16 16 |
+17 17 | # Don't trigger for t-strings
+18 18 | info(t"{name}")
+
+G004.py:24:14: G004 [*] Logging statement uses f-string
+   |
+22 | total = 9
+23 | directory_path = "/home/hamir/ruff/crates/ruff_linter/resources/test/"
+24 | logging.info(f"{count} out of {total} files in {directory_path} checked")
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ G004
+   |
+   = help: Convert to lazy % formatting
+
+ℹ Safe fix
+21 21 | count = 5
+22 22 | total = 9
+23 23 | directory_path = "/home/hamir/ruff/crates/ruff_linter/resources/test/"
+24    |-logging.info(f"{count} out of {total} files in {directory_path} checked")
+   24 |+logging.info("%s out of %s files in %s checked", count, total, directory_path)
