@@ -12,7 +12,7 @@ use crate::rules::flake8_logging_format::violations::{
 };
 use crate::{Edit, Fix};
 
-fn handle_logging_f_string(checker: &Checker, msg: &Expr, f_string: &ast::ExprFString) {
+fn logging_f_string(checker: &Checker, msg: &Expr, f_string: &ast::ExprFString) {
     let mut format_string = String::new();
     let mut args = Vec::new();
 
@@ -107,7 +107,7 @@ fn check_msg(checker: &Checker, msg: &Expr) {
         // Check for f-strings.
         Expr::FString(f_string) => {
             if checker.is_rule_enabled(Rule::LoggingFString) {
-                handle_logging_f_string(checker, msg, f_string);
+                logging_f_string(checker, msg, f_string);
             }
         }
         // Check for .format() calls.
