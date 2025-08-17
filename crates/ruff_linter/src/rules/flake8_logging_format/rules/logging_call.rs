@@ -5,6 +5,7 @@ use ruff_python_stdlib::logging::LoggingLevel;
 use ruff_text_size::Ranged;
 
 use crate::checkers::ast::Checker;
+use crate::preview::is_fix_f_string_logging_enabled;
 use crate::registry::Rule;
 use crate::rules::flake8_logging_format::violations::{
     LoggingExcInfo, LoggingExtraAttrClash, LoggingFString, LoggingPercentFormat,
@@ -13,6 +14,11 @@ use crate::rules::flake8_logging_format::violations::{
 use crate::{Edit, Fix};
 
 fn logging_f_string(checker: &Checker, msg: &Expr, f_string: &ast::ExprFString) {
+    // Preview gate for the automatic fix.
+    if !is_fix_f_string_logging_enabled(checker.settings()) {
+        return;
+    }
+
     let mut format_string = String::new();
     let mut args = Vec::new();
 
