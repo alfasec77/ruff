@@ -14,6 +14,9 @@ use crate::rules::flake8_logging_format::violations::{
 use crate::{Edit, Fix};
 
 fn logging_f_string(checker: &Checker, msg: &Expr, f_string: &ast::ExprFString) {
+    // Report the diagnostic up-front so we can attach a fix later only when preview is enabled.
+    let mut diagnostic = checker.report_diagnostic(LoggingFString, msg.range());
+
     // Preview gate for the automatic fix.
     if !is_fix_f_string_logging_enabled(checker.settings()) {
         return;
@@ -35,7 +38,6 @@ fn logging_f_string(checker: &Checker, msg: &Expr, f_string: &ast::ExprFString) 
                             ruff_python_ast::ConversionFlag::None
                         )
                     {
-                        checker.report_diagnostic(LoggingFString, msg.range());
                         return;
                     }
                     match interpolated.expression.as_ref() {
@@ -43,10 +45,7 @@ fn logging_f_string(checker: &Checker, msg: &Expr, f_string: &ast::ExprFString) 
                             format_string.push_str("%s");
                             args.push(name.id.to_string());
                         }
-                        _ => {
-                            checker.report_diagnostic(LoggingFString, msg.range());
-                            return;
-                        }
+                        _ => return,
                     }
                 }
             }
