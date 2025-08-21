@@ -1,6 +1,8 @@
 //! Implements logic used by the document symbol provider, workspace symbol
 //! provider, and auto-import feature of the completion provider.
 
+use regex::Regex;
+
 use ruff_db::files::File;
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
@@ -16,7 +18,55 @@ pub struct SymbolsOptions {
     /// Include only symbols in the global scope
     pub global_only: bool,
     /// Query string for filtering symbol names
-    pub query_string: Option<String>,
+    pub query_string: Option<QueryPattern>,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueryPattern {
+    re: Regex,
+    original: String,
+}
+
+impl QueryPattern {
+    pub fn new(literal_query_string: &str) -> QueryPattern {
+        let mut pattern = "(?i)".to_string();
+        for ch in literal_query_string.chars() {
+            pattern.push_str(&regex::escape(ch.encode_utf8(&mut [0; 4])));
+            pattern.push_str(".*");
+        }
+        // In theory regex compilation could fail if the pattern string
+        // was long enough to exceed the default regex compilation size
+        // limit. But this length would be approaching ~10MB or so.
+        if let Ok(re) = Regex::new(&pattern) {
+            return QueryPattern {
+                re,
+                original: literal_query_string.to_string(),
+            };
+        }
+        todo!()
+    }
+
+    fn is_match(&self, symbol: &SymbolInfo) -> bool {
+        self.is_match_symbol_name(&symbol.name)
+    }
+
+    fn is_match_symbol_name(&self, symbol_name: &str) -> bool {
+        self.re.is_match(symbol_name)
+    }
+}
+
+impl From<&str> for QueryPattern {
+    fn from(literal_query_string: &str) -> QueryPattern {
+        QueryPattern::new(literal_query_string)
+    }
+}
+
+impl Eq for QueryPattern {}
+
+impl PartialEq for QueryPattern {
+    fn eq(&self, rhs: &QueryPattern) -> bool {
+        self.original == rhs.original
+    }
 }
 
 /// Symbol information for IDE features like document outline.
@@ -81,33 +131,50 @@ pub(crate) fn symbols_for_file(
         "Cannot use hierarchical mode with a query string"
     );
 
+    let ingredient = SymbolsOptionsIngredient::new(db, options.hierarchical, options.global_only);
+    let mut symbols = symbols_for_file_inner(db, file, ingredient);
+    if let Some(ref query) = options.query_string {
+        symbols.retain(|symbol| query.is_match(symbol));
+    }
+    symbols
+}
+
+#[salsa::interned(debug, heap_size=ruff_memory_usage::heap_size)]
+struct SymbolsOptionsIngredient<'db> {
+    hierarchical: bool,
+    global_only: bool,
+}
+
+#[salsa::tracked]
+fn symbols_for_file_inner<'db>(
+    db: &'db dyn Db,
+    file: File,
+    options: SymbolsOptionsIngredient<'db>,
+) -> Vec<SymbolInfo> {
     let parsed = parsed_module(db, file);
     let module = parsed.load(db);
 
-    let mut visitor = SymbolVisitor::new(options);
+    let mut visitor = SymbolVisitor {
+        symbols: vec![],
+        symbol_stack: vec![],
+        in_function: false,
+        hierarchical: options.hierarchical(db),
+        global_only: options.global_only(db),
+    };
     visitor.visit_body(&module.syntax().body);
     visitor.symbols
 }
 
-struct SymbolVisitor<'a> {
+struct SymbolVisitor {
     symbols: Vec<SymbolInfo>,
     symbol_stack: Vec<SymbolInfo>,
     /// Track if we're currently inside a function (to exclude local variables)
     in_function: bool,
-    /// Options controlling symbol collection
-    options: &'a SymbolsOptions,
+    hierarchical: bool,
+    global_only: bool,
 }
 
-impl<'a> SymbolVisitor<'a> {
-    fn new(options: &'a SymbolsOptions) -> Self {
-        Self {
-            symbols: Vec::new(),
-            symbol_stack: Vec::new(),
-            in_function: false,
-            options,
-        }
-    }
-
+impl SymbolVisitor {
     fn visit_body(&mut self, body: &[Stmt]) {
         for stmt in body {
             self.visit_stmt(stmt);
@@ -115,14 +182,7 @@ impl<'a> SymbolVisitor<'a> {
     }
 
     fn add_symbol(&mut self, symbol: SymbolInfo) {
-        // Filter by query string if provided
-        if let Some(ref query) = self.options.query_string {
-            if !Self::is_pattern_in_symbol(query, &symbol.name) {
-                return;
-            }
-        }
-
-        if self.options.hierarchical {
+        if self.hierarchical {
             if let Some(parent) = self.symbol_stack.last_mut() {
                 parent.children.push(symbol);
             } else {
@@ -134,7 +194,7 @@ impl<'a> SymbolVisitor<'a> {
     }
 
     fn push_symbol(&mut self, symbol: SymbolInfo) {
-        if self.options.hierarchical {
+        if self.hierarchical {
             self.symbol_stack.push(symbol);
         } else {
             self.add_symbol(symbol);
@@ -142,7 +202,7 @@ impl<'a> SymbolVisitor<'a> {
     }
 
     fn pop_symbol(&mut self) {
-        if self.options.hierarchical {
+        if self.hierarchical {
             if let Some(symbol) = self.symbol_stack.pop() {
                 self.add_symbol(symbol);
             }
@@ -152,30 +212,9 @@ impl<'a> SymbolVisitor<'a> {
     fn is_constant_name(name: &str) -> bool {
         name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
     }
-
-    /// Returns true if symbol name contains all characters in the query
-    /// string in order. The comparison is case insensitive.
-    fn is_pattern_in_symbol(query_string: &str, symbol_name: &str) -> bool {
-        let typed_lower = query_string.to_lowercase();
-        let symbol_lower = symbol_name.to_lowercase();
-        let typed_chars: Vec<char> = typed_lower.chars().collect();
-        let symbol_chars: Vec<char> = symbol_lower.chars().collect();
-
-        let mut typed_pos = 0;
-        let mut symbol_pos = 0;
-
-        while typed_pos < typed_chars.len() && symbol_pos < symbol_chars.len() {
-            if typed_chars[typed_pos] == symbol_chars[symbol_pos] {
-                typed_pos += 1;
-            }
-            symbol_pos += 1;
-        }
-
-        typed_pos == typed_chars.len()
-    }
 }
 
-impl SourceOrderVisitor<'_> for SymbolVisitor<'_> {
+impl SourceOrderVisitor<'_> for SymbolVisitor {
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::FunctionDef(func_def) => {
@@ -201,7 +240,7 @@ impl SourceOrderVisitor<'_> for SymbolVisitor<'_> {
                     children: Vec::new(),
                 };
 
-                if self.options.global_only {
+                if self.global_only {
                     self.add_symbol(symbol);
                     // If global_only, don't walk function bodies
                     return;
@@ -230,7 +269,7 @@ impl SourceOrderVisitor<'_> for SymbolVisitor<'_> {
                     children: Vec::new(),
                 };
 
-                if self.options.global_only {
+                if self.global_only {
                     self.add_symbol(symbol);
                     // If global_only, don't walk class bodies
                     return;
@@ -305,5 +344,43 @@ impl SourceOrderVisitor<'_> for SymbolVisitor<'_> {
                 source_order::walk_stmt(self, stmt);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn matches(query: &str, symbol: &str) -> bool {
+        super::QueryPattern::new(query).is_match_symbol_name(symbol)
+    }
+
+    #[test]
+    fn various_yes() {
+        assert!(matches("", ""));
+        assert!(matches("", "a"));
+        assert!(matches("", "abc"));
+
+        assert!(matches("a", "a"));
+        assert!(matches("a", "abc"));
+        assert!(matches("a", "xaz"));
+        assert!(matches("a", "xza"));
+
+        assert!(matches("abc", "abc"));
+        assert!(matches("abc", "axbyc"));
+        assert!(matches("abc", "waxbycz"));
+        assert!(matches("abc", "WAXBYCZ"));
+        assert!(matches("ABC", "waxbycz"));
+        assert!(matches("ABC", "WAXBYCZ"));
+        assert!(matches("aBc", "wAXbyCZ"));
+
+        assert!(matches("δ", "Δ"));
+        assert!(matches("δΘπ", "ΔθΠ"));
+    }
+
+    #[test]
+    fn various_no() {
+        assert!(!matches("a", ""));
+        assert!(!matches("abc", "bac"));
+        assert!(!matches("abcd", "abc"));
+        assert!(!matches("δΘπ", "θΔΠ"));
     }
 }
