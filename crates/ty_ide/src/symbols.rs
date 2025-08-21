@@ -131,37 +131,50 @@ pub(crate) fn symbols_for_file(
         "Cannot use hierarchical mode with a query string"
     );
 
-    let parsed = parsed_module(db, file);
-    let module = parsed.load(db);
-
-    let mut visitor = SymbolVisitor::new(options);
-    visitor.visit_body(&module.syntax().body);
-    let mut symbols = visitor.symbols;
+    let ingredient = SymbolsOptionsIngredient::new(db, options.hierarchical, options.global_only);
+    let mut symbols = symbols_for_file_inner(db, file, ingredient);
     if let Some(ref query) = options.query_string {
         symbols.retain(|symbol| query.is_match(symbol));
     }
     symbols
 }
 
-struct SymbolVisitor<'a> {
+#[salsa::interned(debug, heap_size=ruff_memory_usage::heap_size)]
+struct SymbolsOptionsIngredient<'db> {
+    hierarchical: bool,
+    global_only: bool,
+}
+
+#[salsa::tracked]
+fn symbols_for_file_inner<'db>(
+    db: &'db dyn Db,
+    file: File,
+    options: SymbolsOptionsIngredient<'db>,
+) -> Vec<SymbolInfo> {
+    let parsed = parsed_module(db, file);
+    let module = parsed.load(db);
+
+    let mut visitor = SymbolVisitor {
+        symbols: vec![],
+        symbol_stack: vec![],
+        in_function: false,
+        hierarchical: options.hierarchical(db),
+        global_only: options.global_only(db),
+    };
+    visitor.visit_body(&module.syntax().body);
+    visitor.symbols
+}
+
+struct SymbolVisitor {
     symbols: Vec<SymbolInfo>,
     symbol_stack: Vec<SymbolInfo>,
     /// Track if we're currently inside a function (to exclude local variables)
     in_function: bool,
-    /// Options controlling symbol collection
-    options: &'a SymbolsOptions,
+    hierarchical: bool,
+    global_only: bool,
 }
 
-impl<'a> SymbolVisitor<'a> {
-    fn new(options: &'a SymbolsOptions) -> Self {
-        Self {
-            symbols: Vec::new(),
-            symbol_stack: Vec::new(),
-            in_function: false,
-            options,
-        }
-    }
-
+impl SymbolVisitor {
     fn visit_body(&mut self, body: &[Stmt]) {
         for stmt in body {
             self.visit_stmt(stmt);
@@ -169,7 +182,7 @@ impl<'a> SymbolVisitor<'a> {
     }
 
     fn add_symbol(&mut self, symbol: SymbolInfo) {
-        if self.options.hierarchical {
+        if self.hierarchical {
             if let Some(parent) = self.symbol_stack.last_mut() {
                 parent.children.push(symbol);
             } else {
@@ -181,7 +194,7 @@ impl<'a> SymbolVisitor<'a> {
     }
 
     fn push_symbol(&mut self, symbol: SymbolInfo) {
-        if self.options.hierarchical {
+        if self.hierarchical {
             self.symbol_stack.push(symbol);
         } else {
             self.add_symbol(symbol);
@@ -189,7 +202,7 @@ impl<'a> SymbolVisitor<'a> {
     }
 
     fn pop_symbol(&mut self) {
-        if self.options.hierarchical {
+        if self.hierarchical {
             if let Some(symbol) = self.symbol_stack.pop() {
                 self.add_symbol(symbol);
             }
@@ -201,7 +214,7 @@ impl<'a> SymbolVisitor<'a> {
     }
 }
 
-impl SourceOrderVisitor<'_> for SymbolVisitor<'_> {
+impl SourceOrderVisitor<'_> for SymbolVisitor {
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::FunctionDef(func_def) => {
@@ -227,7 +240,7 @@ impl SourceOrderVisitor<'_> for SymbolVisitor<'_> {
                     children: Vec::new(),
                 };
 
-                if self.options.global_only {
+                if self.global_only {
                     self.add_symbol(symbol);
                     // If global_only, don't walk function bodies
                     return;
@@ -256,7 +269,7 @@ impl SourceOrderVisitor<'_> for SymbolVisitor<'_> {
                     children: Vec::new(),
                 };
 
-                if self.options.global_only {
+                if self.global_only {
                     self.add_symbol(symbol);
                     // If global_only, don't walk class bodies
                     return;
